@@ -42,6 +42,10 @@
   .seed { font-size: 13px; color: var(--muted); display: none; align-items: center; gap: 6px; }
   .seed.show { display: flex; }
   .seed select { padding: 4px 6px; border: 1px solid #cfd4da; border-radius: 6px; font-size: 13px; }
+  /* 重启概率 β 控制条：只在 PPR 模式出现 */
+  #betaBox { display: none; }
+  #betaBox .lab { font-size: 13px; color: var(--ink); white-space: nowrap; }
+  #betaBox .hint { font-size: 12px; color: var(--muted); }
 
   .panels { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
   @media (max-width: 860px) { .panels { grid-template-columns: 1fr; } }
@@ -76,7 +80,7 @@
 <h1>图上的三种扩散：热核传播 / 独立级联 / PPR</h1>
 <p class="sub">
   同一张图、同一份初始值。上排按钮切换模型：<b>热核</b>是热量扩散，<b>独立级联</b>是随机点火，<b>PPR</b>是带重启的随机游走。
-  左图随滑块演化，右图是对照组。
+  左图随滑块演化，右图是对照组（热核模式下是同一时刻 u(t) 的对比度增强版）。
 </p>
 
 <div class="modes">
@@ -100,6 +104,13 @@
   </span>
   <input id="slider" type="range" min="0" max="12" step="0.02" value="0">
   <span class="tval" id="tLabel">t = <b id="tval">0.00</b></span>
+</div>
+
+<div class="controls" id="betaBox">
+  <span class="lab">重启概率 β</span>
+  <input id="betaSlider" type="range" min="0.05" max="0.95" step="0.01" value="0.50">
+  <span class="tval">β = <b id="betaVal">0.50</b></span>
+  <span class="hint">β 越大越黏在种子附近，越小越愿意往外走</span>
 </div>
 
 <div class="panels">
@@ -159,6 +170,7 @@
   <ul>
     <li>不动点迭代 <span class="kbd">p_(k+1) = β·s + (1−β)·Pᵀ·p_k</span> 的第 k 步，等于"随机游走最多走 k 跳、每步以 β 概率重启"的分布，且 Σp_k = 1 恒成立。</li>
     <li>所以拖动 k 是"从只看种子，逐步拓展到 k 跳邻域"，偏差按 (1−β)^k 指数缩小（β=0.5 时约 20 步收敛到 1e-6）。它不是物理过程：远处节点是被逐步点亮，不会先热后冷。</li>
+    <li>PPR 界面里的 <b>β 滑块</b>会直接重算整条 p_k 序列（k 的上限跟着变成 ⌈log(1e-6)/log(1−β)⌉）：β 越大越黏在种子附近、收敛越快；β 越小越愿意往外走、也越接近均匀分布。</li>
   </ul>
 
   <p class="sub" style="margin-top:10px">
@@ -191,7 +203,7 @@ const POS = {
   'folklore': [3.9, 5.9], 'reputation': [7.7, 6.0], 'Indie Folk': [7.0, 3.6],
   'USA': [1.9, 2.3], '2020': [4.6, 2.0], '2017': [8.9, 2.3], 'pop_': [11.4, 4.3]
 };
-const BETA = 0.5;
+let BETA = 0.5;                              // 重启概率，PPR 界面的滑块可调
 
 const n = NODES.length;
 const ix = Object.fromEntries(NODES.map((k, i) => [k, i]));
@@ -257,7 +269,7 @@ const P = W.map((row, i) => row.map(x => (deg[i] ? x / deg[i] : 0)));
 const seedVec = u0.map(v => v / S);
 
 // PPR: 不动点迭代，同时留下每一跳的分布
-function pprHops(kmax) {
+function pprHops(kmax, beta) {
   const hops = [seedVec.slice()];
   let p = seedVec.slice();
   for (let k = 0; k < kmax; k++) {
@@ -265,16 +277,25 @@ function pprHops(kmax) {
     for (let i = 0; i < n; i++) {
       let acc = 0;
       for (let j = 0; j < n; j++) acc += P[j][i] * p[j];
-      q[i] = BETA * seedVec[i] + (1 - BETA) * acc;
+      q[i] = beta * seedVec[i] + (1 - beta) * acc;
     }
     p = q;
     hops.push(p.slice());
   }
   return hops;
 }
-const PPR_MAXK = 20;
-const HOPS = pprHops(PPR_MAXK);
-const PPR = HOPS[PPR_MAXK];
+// 收敛所需跳数：让 (1−β)^k 小于 1e-6，下限 12 跳、上限 60 跳
+function kmaxFor(beta) {
+  return Math.min(60, Math.max(12, Math.ceil(Math.log(1e-6) / Math.log(1 - beta))));
+}
+let PPR_MAXK = kmaxFor(BETA);
+let HOPS = pprHops(PPR_MAXK, BETA);
+let PPR = HOPS[PPR_MAXK];
+function rebuildPPR() {
+  PPR_MAXK = kmaxFor(BETA);
+  HOPS = pprHops(PPR_MAXK, BETA);
+  PPR = HOPS[PPR_MAXK];
+}
 
 // ==================== 3. 独立级联 ====================
 function mulberry32(a) {
@@ -352,6 +373,13 @@ function colorCentered(v) {
 // 以 50% 为中点（IC 蒙卡概率）
 function colorProb(v) {
   return v >= 0.5 ? mix(RGB_W, RGB_R, (v - 0.5) / 0.5) : mix(RGB_W, RGB_B, (0.5 - v) / 0.5);
+}
+// 自适应拉伸：把这一组数的最小值映射到全蓝、最大值映射到全红，对比度拉满
+function colorRange(v, lo, hi) {
+  const span = hi - lo;
+  if (!(span > 1e-12)) return rgb(RGB_W);
+  const f = Math.min(1, Math.max(0, (v - lo) / span));
+  return f >= 0.5 ? mix(RGB_W, RGB_R, (f - 0.5) * 2) : mix(RGB_W, RGB_B, (0.5 - f) * 2);
 }
 const IC_STYLE = {
   seed:    { fill: '#756bb1', text: '#fff' },
@@ -519,11 +547,12 @@ function resetEdges(panel) {
   });
 }
 
-// 热核 / PPR：连续数值 + 以平衡为中点的配色
-function paintValue(panel, arr, digits) {
+// 热核 / PPR：连续数值。stretch=true 时按本组数据的最值拉伸配色（低=蓝、高=红）
+function paintValue(panel, arr, digits, stretch) {
   resetEdges(panel);
+  const lo = Math.min(...arr), hi = Math.max(...arr);
   NODES.forEach((name, i) => {
-    const c = colorCentered(arr[i]);
+    const c = stretch ? colorRange(arr[i], lo, hi) : colorCentered(arr[i]);
     panel.node[name].rect.setAttribute('fill', rgb(c));
     panel.node[name].txt.setAttribute('fill', lum(c) < 0.6 ? '#fff' : '#222');
     panel.node[name].val.textContent = arr[i].toFixed(digits);
@@ -571,12 +600,13 @@ function paintProb(panel, arr) {
 
 // ==================== 6. 模式与交互 ====================
 const $ = id => document.getElementById(id);
-const slider = $('slider'), tval = $('tval');
+const slider = $('slider');
 const leftTitle = $('leftTitle'), leftNote = $('leftNote');
 const rightTitle = $('rightTitle'), rightNote = $('rightNote');
 const legendText = $('legendText'), snapSection = $('snapSection');
 const btnResample = $('btnResample'), seedBox = $('seedBox'), seedSel = $('seedSel');
 const dirBox = $('dirBox'), dirSel = $('dirSel');
+const betaBox = $('betaBox'), betaSlider = $('betaSlider'), betaVal = $('betaVal');
 
 NODES.forEach(k => {
   const o = document.createElement('option');
@@ -594,36 +624,38 @@ let t = 0;
 
 function paint(t) {
   if (mode === 'heat') {
-    paintValue(LEFT, heat(t), 3);
-    paintValue(RIGHT, PPR, 3);
+    const u = heat(t);
+    paintValue(LEFT, u, 3, false);            // 左图：原配色（以平衡温度为中点）
+    paintValue(RIGHT, u, 3, true);            // 右图：同一份 u(t)，按 最低→蓝 / 最高→红 拉伸
   } else if (mode === 'ic') {
     paintIC(LEFT, sim, Math.round(t), icSeed);
     paintProb(RIGHT, mcFreq(mc, Math.round(t)));
   } else {
-    paintValue(LEFT, HOPS[Math.round(t)], 3);
-    paintValue(RIGHT, PPR, 3);
+    const k = Math.min(Math.round(t), PPR_MAXK);
+    paintValue(LEFT, HOPS[k], 3, false);
+    paintValue(RIGHT, PPR, 3, false);
   }
 }
 
-function applyMode(m) {
+function applyMode(m, keepPos) {
   mode = m;
   document.querySelectorAll('.modes button').forEach(b =>
     b.classList.toggle('on', b.dataset.mode === m));
   btnResample.style.display = m === 'ic' ? '' : 'none';
   seedBox.classList.toggle('show', m === 'ic');
   dirBox.classList.toggle('show', m === 'ic');
+  betaBox.style.display = m === 'ppr' ? 'flex' : 'none';   // β 滑块只在 PPR 界面出现
   snapSection.style.display = m === 'heat' ? '' : 'none';
 
   if (m === 'heat') {
-    slider.min = 0; slider.max = 12; slider.step = 0.02; slider.value = 0;
+    slider.min = 0; slider.max = 12; slider.step = 0.02;
     leftTitle.textContent = '热核传播 u(t) = e^(−tL) u(0)';
     leftNote.textContent = `总热量 Σu = ${S.toFixed(3)} 恒定，t→∞ 趋于平衡温度 ${CENTER.toFixed(3)}`;
-    rightTitle.textContent = 'PPR（所有跳数的几何加权平均）';
-    rightNote.textContent = `配色同为相对平衡温度 ${CENTER.toFixed(3)}；第 k 跳权重 ∝ (1−β)^k = 0.50^k`;
-    legendText.textContent = `中点 = 平衡温度 ${CENTER.toFixed(3)}，蓝 = 低于平衡，白 = 平衡，红 = 高于平衡`;
-    t = 0;
+    rightTitle.textContent = '热核传播 · 对比度增强（同一时刻 u(t)）';
+    rightNote.textContent = `和左图是同一份 u(t)、数字逐个相同，只是配色改成按当前最低/最高拉伸：最低→纯蓝，中值→白，最高→纯红`;
+    legendText.textContent = `左图：中点 = 平衡温度 ${CENTER.toFixed(3)}（蓝 = 低于平衡，红 = 高于平衡）｜右图：最低→纯蓝，中值→白，最高→纯红`;
   } else if (m === 'ic') {
-    slider.min = 0; slider.max = MC_MAXR; slider.step = 1; slider.value = 0;
+    slider.min = 0; slider.max = MC_MAXR; slider.step = 1;
     leftTitle.textContent = '独立级联 IC · 单次抽样';
     leftNote.textContent = (undirected
       ? '无向：边双向可激活（与热核/PPR 的无向投影公平对比）；'
@@ -632,18 +664,18 @@ function applyMode(m) {
     rightTitle.textContent = `IC · ${MC_N} 次蒙特卡洛的激活概率`;
     rightNote.textContent = '颜色 = 该节点在第 t 轮前至少被激活一次的比例；白 = 50%';
     legendText.textContent = '右侧概率图：蓝 = 0%，白 = 50%，红 = 100%';
-    t = 0;
   } else {
-    slider.min = 0; slider.max = PPR_MAXK; slider.step = 1; slider.value = 0;
+    slider.min = 0; slider.max = PPR_MAXK; slider.step = 1;
     leftTitle.textContent = 'PPR 逐跳展开 p_k';
-    leftNote.textContent = 'p_(k+1) = β·s + (1−β)·Pᵀ·p_k，Σp_k = 1 恒成立；β = 0.5 时约 20 步收敛';
+    leftNote.textContent = `p_(k+1) = β·s + (1−β)·Pᵀ·p_k，Σp_k = 1 恒成立；β = ${BETA.toFixed(2)} 时约 ${PPR_MAXK} 步收敛`;
     rightTitle.textContent = `PPR 收敛稳态（k = ${PPR_MAXK}）`;
-    rightNote.textContent = '端口处不再变化，即最终 PPR 得分';
+    rightNote.textContent = '端口处不再变化，即最终 PPR 得分；配色同为相对均匀分配';
     legendText.textContent = `中点 = 均匀分配 ${CENTER.toFixed(3)}，蓝 = 低于平均，白 = 平均，红 = 高于平均`;
-    t = 0;
   }
-  slider.value = 0;
-  slider.dispatchEvent(new Event('input'));
+
+  if (keepPos) slider.value = Math.min(parseFloat(slider.value), parseFloat(slider.max));
+  else slider.value = 0;
+  sync(slider.value);
 }
 
 function labelFor(t) {
@@ -652,15 +684,21 @@ function labelFor(t) {
   return `k = <b>${Math.round(t)}</b>`;
 }
 
-slider.addEventListener('input', e => {
-  stopPlay();
-  t = parseFloat(e.target.value);
+// 统一的"把 slider 的当前值画出来"，播放器和用户拖动都走这里
+function sync(value) {
+  t = parseFloat(value);
   if (mode === 'heat') leftTitle.textContent = `热核传播 u(t) = e^(−tL) u(0)   t = ${t.toFixed(2)}`;
   if (mode === 'ppr') leftTitle.textContent = `PPR 逐跳展开 p_k   k = ${Math.round(t)}`;
   if (mode === 'ic') leftTitle.textContent = `独立级联 IC · 单次抽样   第 ${Math.round(t)} 轮`;
-  tval.textContent = mode === 'heat' ? t.toFixed(2) : String(Math.round(t));
   $('tLabel').innerHTML = labelFor(t);
   paint(t);
+}
+
+slider.addEventListener('input', e => sync(e.target.value));
+// 只有用户自己去拖/按键才打断播放；播放器自己改 slider 不会再把自己停掉
+slider.addEventListener('pointerdown', () => stopPlay());
+slider.addEventListener('keydown', e => {
+  if (/^(Arrow|Page|Home|End)/.test(e.key)) stopPlay();
 });
 
 document.querySelectorAll('.modes button').forEach(b =>
@@ -678,28 +716,37 @@ btnResample.addEventListener('click', () => {
   sim = simulateIC(icSeed, mulberry32(Math.floor(Math.random() * 1e9)), undirected);
   paint(parseFloat(slider.value));
 });
+// β 滑块：只重算 PPR，保留当前进度
+betaSlider.addEventListener('input', e => {
+  BETA = parseFloat(e.target.value);
+  betaVal.textContent = BETA.toFixed(2);
+  rebuildPPR();
+  applyMode(mode, true);
+});
 
 let timer = null;
 const btnPlay = $('btnPlay');
 function stopPlay() {
-  if (timer) { clearInterval(timer); timer = null; btnPlay.textContent = '▶ 播放'; }
+  if (timer) { clearInterval(timer); timer = null; }
+  btnPlay.textContent = '▶ 播放';
 }
-btnPlay.addEventListener('click', () => {
-  if (timer) return stopPlay();
+function startPlay() {
+  if (timer) return;
   btnPlay.textContent = '⏸ 暂停';
   const step = mode === 'heat' ? 0.04 : 1;
   const period = mode === 'heat' ? 45 : 700;
   timer = setInterval(() => {
     let v = parseFloat(slider.value) + step;
-    if (v > parseFloat(slider.max)) v = 0;
+    if (v > parseFloat(slider.max) + 1e-9) v = 0;
     slider.value = v;
-    slider.dispatchEvent(new Event('input'));
+    sync(slider.value);          // 直接刷新，不再派发 input，避免把自己停掉
   }, period);
-});
+}
+btnPlay.addEventListener('click', () => { timer ? stopPlay() : startPlay(); });
 $('btnReset').addEventListener('click', () => {
   stopPlay();
   slider.value = 0;
-  slider.dispatchEvent(new Event('input'));
+  sync(slider.value);
 });
 
 // ==================== 7. 热核快照 ====================
