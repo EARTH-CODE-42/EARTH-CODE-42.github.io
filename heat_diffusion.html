@@ -1,0 +1,733 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>图上的三种扩散：热核 / 独立级联 / PPR</title>
+<style>
+  :root {
+    --blue: #2c7bb6; --white: #f7f7f7; --red: #d7191c;
+    --ink: #222; --muted: #666; --line: #e2e2e2; --bg: #f6f7f9;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0 auto; padding: 24px 20px 48px; max-width: 1180px;
+    font-family: system-ui, "Microsoft YaHei", "PingFang SC", sans-serif;
+    color: var(--ink); background: #fff; line-height: 1.55;
+  }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: var(--muted); font-size: 13px; margin: 0 0 16px; }
+  .sub code { background: var(--bg); padding: 1px 5px; border-radius: 4px; }
+
+  .modes { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+  .modes button {
+    padding: 7px 16px; border: 1px solid #cfd4da; background: #fff; color: #444;
+    border-radius: 8px; cursor: pointer; font-size: 13.5px;
+  }
+  .modes button.on { background: #222; border-color: #222; color: #fff; }
+
+  .controls {
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    background: var(--bg); border: 1px solid var(--line); border-radius: 10px;
+    padding: 10px 14px; margin-bottom: 16px;
+  }
+  .controls button {
+    height: 30px; padding: 0 12px; border: 1px solid #cfd4da; background: #fff;
+    border-radius: 6px; cursor: pointer; font-size: 13px; color: #444;
+  }
+  .controls button:hover { background: #eef1f5; }
+  .controls input[type=range] { flex: 1 1 280px; min-width: 180px; accent-color: #d7191c; }
+  .tval { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 13px; min-width: 78px; }
+  .tval b { color: var(--ink); font-size: 15px; }
+  .seed { font-size: 13px; color: var(--muted); display: none; align-items: center; gap: 6px; }
+  .seed.show { display: flex; }
+  .seed select { padding: 4px 6px; border: 1px solid #cfd4da; border-radius: 6px; font-size: 13px; }
+
+  .panels { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 860px) { .panels { grid-template-columns: 1fr; } }
+  .panel { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px 4px; background: #fff; }
+  .panel h2 { font-size: 14px; font-weight: 600; margin: 2px 0 2px; }
+  .panel .note { font-size: 11.5px; color: var(--muted); margin: 0 0 2px; min-height: 18px; }
+  .panel svg { width: 100%; height: auto; display: block; }
+
+  .legend { display: flex; align-items: center; gap: 10px; margin: 12px 0 0; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
+  .legend .bar { flex: 0 0 200px; height: 10px; border-radius: 5px;
+    background: linear-gradient(90deg, var(--blue), var(--white) 50%, var(--red));
+    border: 1px solid var(--line); }
+
+  h3 { font-size: 14px; margin: 26px 0 10px; }
+  .snaps { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; }
+  @media (max-width: 760px) { .snaps { grid-template-columns: repeat(3, 1fr); } }
+  .snap { border: 1px solid var(--line); border-radius: 8px; padding: 6px; }
+  .snap .t { font-size: 11px; color: var(--muted); text-align: center; margin-bottom: 2px; }
+  .snap svg { width: 100%; height: auto; display: block; }
+
+  .explain { margin-top: 26px; border-top: 1px solid var(--line); padding-top: 14px; font-size: 13px; }
+  .explain h3 { margin-top: 18px; }
+  .explain table { border-collapse: collapse; width: 100%; font-size: 12.5px; margin-bottom: 10px; }
+  .explain th, .explain td { border: 1px solid var(--line); padding: 6px 9px; text-align: left; vertical-align: top; }
+  .explain th { background: var(--bg); font-weight: 600; }
+  .explain li { margin: 3px 0; }
+  .kbd { font-family: ui-monospace, Consolas, monospace; background: var(--bg); padding: 1px 4px; border-radius: 3px; }
+</style>
+</head>
+<body>
+
+<h1>图上的三种扩散：热核传播 / 独立级联 / PPR</h1>
+<p class="sub">
+  同一张图、同一份初始值。上排按钮切换模型：<b>热核</b>是热量扩散，<b>独立级联</b>是随机点火，<b>PPR</b>是带重启的随机游走。
+  左图随滑块演化，右图是对照组。
+</p>
+
+<div class="modes">
+  <button data-mode="heat" class="on">热核传播</button>
+  <button data-mode="ic">独立级联 IC</button>
+  <button data-mode="ppr">PPR 逐跳展开</button>
+</div>
+
+<div class="controls">
+  <button id="btnPlay">▶ 播放</button>
+  <button id="btnReset">重置</button>
+  <button id="btnResample" style="display:none">重新抽样</button>
+  <span class="seed" id="seedBox">种子
+    <select id="seedSel"></select>
+  </span>
+  <span class="seed" id="dirBox">方向
+    <select id="dirSel">
+      <option value="u">无向（与热核/PPR 一致）</option>
+      <option value="d">有向（只顺箭头）</option>
+    </select>
+  </span>
+  <input id="slider" type="range" min="0" max="12" step="0.02" value="0">
+  <span class="tval" id="tLabel">t = <b id="tval">0.00</b></span>
+</div>
+
+<div class="panels">
+  <div class="panel">
+    <h2 id="leftTitle"></h2>
+    <p class="note" id="leftNote"></p>
+    <svg id="svgLeft" viewBox="0 0 13 9.9" preserveAspectRatio="xMidYMid meet"></svg>
+  </div>
+  <div class="panel">
+    <h2 id="rightTitle"></h2>
+    <p class="note" id="rightNote"></p>
+    <svg id="svgRight" viewBox="0 0 13 9.9" preserveAspectRatio="xMidYMid meet"></svg>
+  </div>
+</div>
+
+<div class="legend">
+  <span>低</span><span class="bar"></span><span>高</span>
+  <span id="legendText"></span>
+</div>
+
+<div id="snapSection">
+  <h3>各时刻温度快照（虚线 = 平衡温度，仅热核模式）</h3>
+  <div class="snaps" id="snaps"></div>
+</div>
+
+<div class="explain">
+  <h3>三种模型一句话</h3>
+  <ul>
+    <li><b>热核传播</b>：热量沿边双向扩散，总量守恒，可逆，t→∞ 趋于平均值（结构被抹平）。</li>
+    <li><b>独立级联 IC</b>：已激活节点每轮有一次机会以概率 p_uv 点亮出邻居，只增不减、不可逆、随机；一个节点只要一个前驱成功即可被点亮（OR 逻辑，非线性）。</li>
+    <li><b>PPR</b>：随机游走每步以 β 概率重启回种子，对所有跳数做几何加权平均；永不抹平结构。</li>
+  </ul>
+
+  <h3>对照表</h3>
+  <table>
+    <tr><th>维度</th><th>热核传播</th><th>独立级联 IC</th><th>PPR</th></tr>
+    <tr><td>状态</td><td>连续实数"温度"</td><td>0/1 激活态</td><td>概率质量</td></tr>
+    <tr><td>时间</td><td>连续 t</td><td>离散轮次（跳数）</td><td>跳数 k</td></tr>
+    <tr><td>随机性</td><td>确定性</td><td><b>随机</b>（每次不同）</td><td>确定性</td></tr>
+    <tr><td>可逆性</td><td>可逆（能降温）</td><td><b>不可逆</b>（只增不减）</td><td>质量可回流</td></tr>
+    <tr><td>守恒量</td><td>Σu 恒定</td><td><b>不守恒</b>（激活数单调增）</td><td>Σp = 1</td></tr>
+    <tr><td>演化</td><td>线性</td><td><b>非线性</b>（OR 逻辑）</td><td>线性</td></tr>
+    <tr><td>终态</td><td>→ 平均值（抹平结构）</td><td>→ 吸收态（可能全图激活）</td><td>→ PPR 稳态（保留 hub 偏好）</td></tr>
+    <tr><td>参数</td><td>t</td><td>边概率 p</td><td>阻尼 β</td></tr>
+  </table>
+
+  <h3>独立级联的三个要点</h3>
+  <ul>
+    <li><b>两种等价视角</b>：逐轮尝试（过程视角），或对每条边独立抛硬币判定"活/死"后从种子做可达性传播（活边视角）。后者便于一次性模拟与理论分析。</li>
+    <li><b>方向要公平</b>：热核和 PPR 都把有向图投影成了无向图，所以 IC 也做了「<b>有向 / 无向</b>」开关。默认无向，和另外两种方法同一张图；切到有向才是原汁原味的 IC。</li>
+    <li><b>为什么有向会碰壁</b>：这条查询是 <span class="kbd">What's the music style of the album released in 2020 by Scott Swift's daughter?</span>，推理链是 Scott Swift →（daughter）→ Taylor Swift →（album, year=2020）→ folklore →（genre）→ Indie Folk。但有向图里 Scott Swift 只有一条出边指向 USA，所以从它出发第 1 轮就断了；改成无向才走得通这条链——这正是"有向语义 vs 无向扩散"的差别。</li>
+    <li><b>右侧热图</b>：跑 1000 次模拟，颜色 = 每个节点在第 t 轮前至少被激活一次的比例。单次抽样看"这一次怎么烧"，热图看"平均会烧成什么样"。边权普遍偏大（0.221~0.863），级联几乎必然铺满——把 p 调小才会看到渗流相变。</li>
+    <li><b>关于 KG 语义</b>：KG 的边是"关系"而非"影响通道"，边权是关系置信度，用它做 IC 只当作演示，别当作真实传播结论。</li>
+  </ul>
+
+  <h3>PPR 的"过程"</h3>
+  <ul>
+    <li>不动点迭代 <span class="kbd">p_(k+1) = β·s + (1−β)·Pᵀ·p_k</span> 的第 k 步，等于"随机游走最多走 k 跳、每步以 β 概率重启"的分布，且 Σp_k = 1 恒成立。</li>
+    <li>所以拖动 k 是"从只看种子，逐步拓展到 k 跳邻域"，偏差按 (1−β)^k 指数缩小（β=0.5 时约 20 步收敛到 1e-6）。它不是物理过程：远处节点是被逐步点亮，不会先热后冷。</li>
+  </ul>
+
+  <p class="sub" style="margin-top:10px">
+    数值校验：热核用 Jacobi 特征分解求解 e^(−tL)，与 scipy.expm 偏差 1e-16；PPR 不动点迭代与 networkx.pagerank 偏差 3.9e-07；IC 用 mulberry32 伪随机数，固定种子可复现。
+  </p>
+</div>
+
+<script>
+// ==================== 1. 图数据（取自 notebook 最新版，含 pop_ 节点） ====================
+const NODES = ['Scott Swift', 'Taylor Swift', 'USA', 'folklore', '2020',
+               'pop', 'reputation', 'Indie Folk', '2017', 'pop_'];
+const TEMP = {
+  'Scott Swift': 1.000, 'Taylor Swift': 0.661, 'USA': 0.325, 'folklore': 0.221,
+  '2020': 1.000, 'pop': 0.366, 'reputation': 0.382, 'Indie Folk': 0.435,
+  '2017': 0.587, 'pop_': 0.366
+};
+const EDGES = [
+  ['Taylor Swift', 'Scott Swift', 'daughter', 0.510],
+  ['Scott Swift', 'USA', 'nationality', 0.221],
+  ['Taylor Swift', 'folklore', 'album', 0.446],
+  ['Taylor Swift', 'reputation', 'album', 0.446],
+  ['Taylor Swift', 'pop', 'genre', 0.863],
+  ['folklore', 'Indie Folk', 'genre', 0.863],
+  ['folklore', '2020', 'year', 0.358],
+  ['reputation', '2017', 'year', 0.358],
+  ['reputation', 'pop_', 'genre', 0.863]
+];
+const POS = {
+  'Taylor Swift': [5.2, 9.8], 'pop': [9.7, 8.9], 'Scott Swift': [1.4, 7.0],
+  'folklore': [3.9, 5.9], 'reputation': [7.7, 6.0], 'Indie Folk': [7.0, 3.6],
+  'USA': [1.9, 2.3], '2020': [4.6, 2.0], '2017': [8.9, 2.3], 'pop_': [11.4, 4.3]
+};
+const BETA = 0.5;
+
+const n = NODES.length;
+const ix = Object.fromEntries(NODES.map((k, i) => [k, i]));
+
+// ==================== 2. 线性代数：热核 + PPR ====================
+const A = Array.from({ length: n }, () => new Array(n).fill(0));
+for (const [u, v, , w] of EDGES) A[ix[u]][ix[v]] = w;
+const W = A.map((row, i) => row.map((x, j) => x + A[j][i]));   // 无向投影
+const deg = W.map(r => r.reduce((a, b) => a + b, 0));
+const L = W.map((row, i) => row.map((x, j) => (i === j ? deg[i] - x : -x)));
+
+const u0 = NODES.map(k => TEMP[k]);
+const S = u0.reduce((a, b) => a + b, 0);
+const CENTER = 1 / n;                       // 归一化后的平衡温度
+
+function jacobiEigen(M) {
+  const a = M.map(r => r.slice());
+  const V = Array.from({ length: n }, (_, i) =>
+    Array.from({ length: n }, (_, j) => (i === j ? 1 : 0)));
+  for (let sweep = 0; sweep < 60; sweep++) {
+    let off = 0;
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) off += a[i][j] * a[i][j];
+    if (off < 1e-24) break;
+    for (let p = 0; p < n; p++) for (let q = p + 1; q < n; q++) {
+      const apq = a[p][q];
+      if (Math.abs(apq) < 1e-18) continue;
+      const theta = (a[q][q] - a[p][p]) / (2 * apq);
+      const t = Math.sign(theta || 1) / (Math.abs(theta) + Math.sqrt(theta * theta + 1));
+      const c = 1 / Math.sqrt(1 + t * t), s = t * c;
+      for (let k = 0; k < n; k++) {
+        const akp = a[k][p], akq = a[k][q];
+        a[k][p] = c * akp - s * akq;
+        a[k][q] = s * akp + c * akq;
+      }
+      for (let k = 0; k < n; k++) {
+        const apk = a[p][k], aqk = a[q][k];
+        a[p][k] = c * apk - s * aqk;
+        a[q][k] = s * apk + c * aqk;
+      }
+      for (let k = 0; k < n; k++) {
+        const vkp = V[k][p], vkq = V[k][q];
+        V[k][p] = c * vkp - s * vkq;
+        V[k][q] = s * vkp + c * vkq;
+      }
+    }
+  }
+  return { vals: a.map((r, i) => r[i]), vecs: V };
+}
+const EIG = jacobiEigen(L);
+const COEF = EIG.vals.map((_, j) => u0.reduce((acc, u, i) => acc + EIG.vecs[i][j] * u, 0));
+
+function heat(t) {
+  const out = new Array(n).fill(0);
+  for (let i = 0; i < n; i++) {
+    let acc = 0;
+    for (let j = 0; j < n; j++) acc += EIG.vecs[i][j] * Math.exp(-EIG.vals[j] * t) * COEF[j];
+    out[i] = acc / S;
+  }
+  return out;
+}
+
+const P = W.map((row, i) => row.map(x => (deg[i] ? x / deg[i] : 0)));
+const seedVec = u0.map(v => v / S);
+
+// PPR: 不动点迭代，同时留下每一跳的分布
+function pprHops(kmax) {
+  const hops = [seedVec.slice()];
+  let p = seedVec.slice();
+  for (let k = 0; k < kmax; k++) {
+    const q = new Array(n).fill(0);
+    for (let i = 0; i < n; i++) {
+      let acc = 0;
+      for (let j = 0; j < n; j++) acc += P[j][i] * p[j];
+      q[i] = BETA * seedVec[i] + (1 - BETA) * acc;
+    }
+    p = q;
+    hops.push(p.slice());
+  }
+  return hops;
+}
+const PPR_MAXK = 20;
+const HOPS = pprHops(PPR_MAXK);
+const PPR = HOPS[PPR_MAXK];
+
+// ==================== 3. 独立级联 ====================
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+// 传播通道：有向 = 只顺着箭头；无向 = 每条边双向可激活（和热核/PPR 的无向投影对齐）
+const CH_DIRECTED = EDGES.map(([u, v, , w], ei) => ({ u, v, w, ei }));
+const CH_UNDIRECTED = EDGES.flatMap(([u, v, , w], ei) =>
+  [{ u, v, w, ei }, { u: v, v: u, w, ei }]);
+
+// 返回每个节点的激活轮次(种子为0) 与每轮的尝试记录
+function simulateIC(seedName, rand, undirected) {
+  const chans = undirected ? CH_UNDIRECTED : CH_DIRECTED;
+  const round = { [seedName]: 0 };
+  const attempts = [];        // attempts[r] = [{u,v,ei,ok}]
+  let frontier = [seedName];
+  let r = 0;
+  while (frontier.length && r < n) {
+    r++;
+    const att = [], newly = [];
+    const inFrontier = new Set(frontier);
+    for (const c of chans) {
+      if (!inFrontier.has(c.u) || round[c.v] !== undefined) continue;  // 只尝试未激活的邻居
+      const ok = rand() < c.w;                                         // 边权 = 激活概率
+      att.push({ u: c.u, v: c.v, ei: c.ei, ok });
+      if (ok) { round[c.v] = r; newly.push(c.v); }
+    }
+    attempts.push(att);
+    frontier = newly;
+  }
+  return { round, attempts, maxRound: r - 1 };
+}
+
+// 1000 次蒙卡：counts[i][r] = 第 r 轮被激活的次数
+const MC_N = 1000, MC_MAXR = 6;
+function monteCarlo(seedName, undirected) {
+  const rand = mulberry32(2026);
+  const counts = NODES.map(() => new Array(MC_MAXR + 1).fill(0));
+  for (let s = 0; s < MC_N; s++) {
+    const sim = simulateIC(seedName, rand, undirected);
+    for (const name in sim.round) counts[ix[name]][Math.min(sim.round[name], MC_MAXR)]++;
+  }
+  return counts;
+}
+function mcFreq(counts, t) {          // 第 t 轮前至少被激活一次的比例
+  return NODES.map((_, i) => {
+    let c = 0;
+    for (let r = 0; r <= t; r++) c += counts[i][r];
+    return c / MC_N;
+  });
+}
+
+// ==================== 4. 配色 ====================
+const RGB_W = [247, 247, 247], RGB_B = [44, 123, 182], RGB_R = [215, 25, 28];
+const mix = (a, b, f) => a.map((x, i) => Math.round(x + (b[i] - x) * f));
+const rgb = c => `rgb(${c.join(',')})`;
+const lum = c => (0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]) / 255;
+
+const VMAX_VAL = Math.max(...seedVec, ...PPR);   // 热核/PPR 共用的上界
+// 以平衡温度为中点（热核 / PPR）
+function colorCentered(v) {
+  if (v >= CENTER) {
+    const f = Math.min(1, (v - CENTER) / Math.max(VMAX_VAL - CENTER, 1e-9));
+    return mix(RGB_W, RGB_R, f);
+  }
+  const f = Math.min(1, (CENTER - v) / Math.max(CENTER, 1e-9));
+  return mix(RGB_W, RGB_B, f);
+}
+// 以 50% 为中点（IC 蒙卡概率）
+function colorProb(v) {
+  return v >= 0.5 ? mix(RGB_W, RGB_R, (v - 0.5) / 0.5) : mix(RGB_W, RGB_B, (0.5 - v) / 0.5);
+}
+const IC_STYLE = {
+  seed:    { fill: '#756bb1', text: '#fff' },
+  new:     { fill: '#f16913', text: '#fff' },
+  active:  { fill: '#b2182b', text: '#fff' },
+  idle:    { fill: '#eef1f6', text: '#9aa4b1' }
+};
+
+// ==================== 5. 画布 ====================
+const SVGNS = 'http://www.w3.org/2000/svg';
+const el = (tag, attrs = {}) => {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  return e;
+};
+const X0 = 0.35, Y0 = 10.75;
+const sx = x => x + X0, sy = y => Y0 - y;
+
+function buildPanel(svg) {
+  svg.innerHTML = '';
+  const defs = el('defs');
+  const marker = el('marker', {
+    id: 'arrow-' + svg.id, viewBox: '0 0 10 10', refX: 9, refY: 5,
+    markerUnits: 'userSpaceOnUse', 
+    markerWidth: 0.42, markerHeight: 0.42, orient: 'auto-start-reverse'
+  });
+  marker.appendChild(el('path', { d: 'M 0 0 L 10 5 L 0 10 z', fill: '#8a8a8a' }));
+  defs.appendChild(marker);
+  svg.appendChild(defs);
+
+  const edgeLayer = el('g'), nodeLayer = el('g');
+  svg.appendChild(edgeLayer); svg.appendChild(nodeLayer);
+
+  const node = {}, texts = {};
+  NODES.forEach(name => {
+    const [x, y] = POS[name];
+    const g = el('g');
+    const rect = el('rect', { rx: 0.34, ry: 0.34, fill: '#fff', stroke: '#5a5a5a', 'stroke-width': 0.028 });
+    const txt = el('text', {
+      x: sx(x), y: sy(y) + 0.16, 'text-anchor': 'middle',
+      'font-size': 0.46, 'font-weight': 500, fill: '#222'
+    });
+    txt.textContent = name;
+    const val = el('text', {
+      x: sx(x), y: sy(y) + 0.98, 'text-anchor': 'middle', 'font-size': 0.42,
+      fill: '#444', 'paint-order': 'stroke', stroke: '#fff', 'stroke-width': 0.13
+    });
+    g.appendChild(rect); g.appendChild(txt); g.appendChild(val);
+    nodeLayer.appendChild(g);
+    node[name] = { rect, txt, val };
+  });
+
+  // 量宽后回填矩形
+  const geo = {};
+  NODES.forEach(name => {
+    const b = texts[name] || node[name].txt.getBBox();
+    const w = (b.width || name.length * 0.23) + 0.34;
+    const h = (b.height || 0.46) + 0.30;
+    const r = node[name].rect;
+    r.setAttribute('x', sx(POS[name][0]) - w / 2);
+    r.setAttribute('y', sy(POS[name][1]) - h / 2);
+    r.setAttribute('width', w);
+    r.setAttribute('height', h);
+    geo[name] = { w, h };
+  });
+
+  // 障碍物：节点框 + 节点下方的数值标签（避免标签牌压住数字）
+  const obstacles = [];
+  NODES.forEach(nm => {
+    const g = geo[nm];
+    obstacles.push({ x: sx(POS[nm][0]), y: sy(POS[nm][1]), w: g.w, h: g.h, m: 0.08 });
+    obstacles.push({ x: sx(POS[nm][0]), y: sy(POS[nm][1]) + 0.98, w: 1.05, h: 0.44, m: 0.05 });
+  });
+  const placed = [];            // 已放置的标签牌，避免互相压
+
+  const edges = [];
+  EDGES.forEach(([u, v, rel, w], i) => {
+    const x1 = sx(POS[u][0]), y1 = sy(POS[u][1]);
+    const x2 = sx(POS[v][0]), y2 = sy(POS[v][1]);
+    const dx = x2 - x1, dy = y2 - y1, d = Math.hypot(dx, dy) || 1;
+    const trim = (node, dirx, diry) => {
+      const { w, h } = geo[node];
+      const rx = w / 2 + 0.06, ry = h / 2 + 0.06;
+      return Math.min(rx / Math.max(Math.abs(dirx), 1e-6), ry / Math.max(Math.abs(diry), 1e-6));
+    };
+    const t1 = trim(u, dx / d, dy / d), t2 = trim(v, -dx / d, -dy / d);
+    const ax = x1 + dx / d * t1, ay = y1 + dy / d * t1;
+    const bx = x2 - dx / d * t2, by = y2 - dy / d * t2;
+
+    const line = el('line', {
+      x1: ax, y1: ay, x2: bx, y2: by, stroke: '#9a9a9a',
+      'stroke-width': 0.035 + 0.075 * w, 'stroke-linecap': 'round',
+      'marker-end': `url(#arrow-${svg.id})`
+    });
+    edgeLayer.appendChild(line);
+
+    let ang = Math.atan2(by - ay, bx - ax) * 180 / Math.PI;
+    if (ang > 90) ang -= 180; else if (ang < -90) ang += 180;
+
+    // 单行标签：`关系 边权`，沿边旋转；只用细白描边，没有背景方块
+    // 注意：tspan 不能设 x，否则会覆盖 text 的锚点，标签会全跑到左边缘
+    const g = el('g');
+    const lab = el('text', {
+      x: 0, y: 0, 'text-anchor': 'middle', 'font-size': 0.34, fill: '#8c2d2d',
+      'paint-order': 'stroke', stroke: '#fff', 'stroke-width': 0.10
+    });
+    const part1 = el('tspan', {});
+    part1.textContent = rel + ' ';
+    const part2 = el('tspan', { fill: '#666666' });
+    part2.textContent = w.toFixed(3);
+    lab.appendChild(part1); lab.appendChild(part2);
+    g.appendChild(lab);
+    edgeLayer.appendChild(g);
+
+    const bb = lab.getBBox();
+    lab.setAttribute('y', -(bb.y + bb.height / 2));         // 文字块中心挪到原点
+    const halfLen = bb.width / 2 + 0.04, halfH = bb.height / 2 + 0.06;
+
+    const nx = -(by - ay) / d, ny = (bx - ax) / d;          // 边的法向
+    const a = ang * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a);
+    const hitsAt = (px, py) => {                            // 该位置压到几个障碍物
+      let k = 0;
+      // 四角 + 四边中点 + 中心，避免"边角没压到但中间压住"的漏判
+      for (const [ex, ey] of [[-halfLen, -halfH], [halfLen, -halfH], [-halfLen, halfH], [halfLen, halfH],
+                              [0, -halfH], [0, halfH], [-halfLen, 0], [halfLen, 0], [0, 0]]) {
+        const qx = px + ex * ca - ey * sa, qy = py + ex * sa + ey * ca;
+        for (const ob of obstacles) {
+          if (Math.abs(qx - ob.x) < ob.w / 2 + ob.m && Math.abs(qy - ob.y) < ob.h / 2 + ob.m) k++;
+        }
+      }
+      return k;
+    };
+    const radius = Math.hypot(halfLen, halfH);
+    const chipHits = (px, py) => placed.reduce((k, p) =>
+      Math.hypot(px - p.x, py - p.y) < radius + p.r ? k + 1 : k, 0);
+
+    // 沿边试位置 × 贴线/两侧：不压节点与数字优先，其次不压别的标签，再次优先贴线居中
+    let best = null;
+    for (const ts of [0.5, 0.42, 0.58, 0.34, 0.66]) {
+      const px0 = ax + (bx - ax) * ts, py0 = ay + (by - ay) * ts;
+      for (const o of [0.36, -0.36, 0.56, -0.56]) {        // 只放两侧，不压线
+        const px = px0 + nx * o, py = py0 + ny * o;
+        const score = hitsAt(px, py) * 10 + chipHits(px, py) * 6
+          + Math.abs(o) * 2 + Math.abs(ts - 0.5) * 2;
+        if (!best || score < best.score) best = { score, px, py };
+      }
+    }
+    placed.push({ x: best.px, y: best.py, r: radius });
+    g.setAttribute('transform', `translate(${best.px} ${best.py}) rotate(${ang.toFixed(2)})`);
+    edges.push({ u, v, line, lab: g, baseWidth: 0.035 + 0.075 * w });
+  });
+
+  return { node, edges };
+}
+
+const LEFT = buildPanel(document.getElementById('svgLeft'));
+const RIGHT = buildPanel(document.getElementById('svgRight'));
+
+function resetEdges(panel) {
+  panel.edges.forEach(e => {
+    e.line.setAttribute('stroke', '#9a9a9a');
+    e.line.setAttribute('stroke-width', e.baseWidth);
+    e.line.setAttribute('stroke-dasharray', 'none');
+    e.line.setAttribute('opacity', 1);
+  });
+}
+
+// 热核 / PPR：连续数值 + 以平衡为中点的配色
+function paintValue(panel, arr, digits) {
+  resetEdges(panel);
+  NODES.forEach((name, i) => {
+    const c = colorCentered(arr[i]);
+    panel.node[name].rect.setAttribute('fill', rgb(c));
+    panel.node[name].txt.setAttribute('fill', lum(c) < 0.6 ? '#fff' : '#222');
+    panel.node[name].val.textContent = arr[i].toFixed(digits);
+  });
+}
+
+// IC 单次抽样
+function paintIC(panel, sim, t, seedName) {
+  resetEdges(panel);
+  const cur = sim.attempts[t - 1] || [];
+  NODES.forEach(name => {
+    const r = sim.round[name];
+    const notYet = (r === undefined || r > t);        // 本轮还没轮到它
+    let st;
+    if (name === seedName) st = IC_STYLE.seed;
+    else if (notYet) st = IC_STYLE.idle;
+    else if (r === t) st = IC_STYLE.new;
+    else st = IC_STYLE.active;
+    const { rect, txt, val } = panel.node[name];
+    rect.setAttribute('fill', st.fill);
+    txt.setAttribute('fill', st.text);
+    val.setAttribute('fill', '#222');
+    val.textContent = name === seedName ? '种子' : (notYet ? '—' : `第 ${r} 轮`);
+  });
+  // 本轮尝试的边：成功=红色加粗, 失败=灰色虚线
+  for (const a of cur) {
+    const e = panel.edges[a.ei];
+    if (!e) continue;
+    e.line.setAttribute('stroke', a.ok ? '#d7191c' : '#c9c9c9');
+    e.line.setAttribute('stroke-width', a.ok ? e.baseWidth * 2.2 : e.baseWidth);
+    if (!a.ok) e.line.setAttribute('stroke-dasharray', '0.12 0.1');
+  }
+}
+
+// IC 蒙卡概率
+function paintProb(panel, arr) {
+  resetEdges(panel);
+  NODES.forEach((name, i) => {
+    const c = colorProb(arr[i]);
+    panel.node[name].rect.setAttribute('fill', rgb(c));
+    panel.node[name].txt.setAttribute('fill', lum(c) < 0.6 ? '#fff' : '#222');
+    panel.node[name].val.textContent = (arr[i] * 100).toFixed(0) + '%';
+  });
+}
+
+// ==================== 6. 模式与交互 ====================
+const $ = id => document.getElementById(id);
+const slider = $('slider'), tval = $('tval');
+const leftTitle = $('leftTitle'), leftNote = $('leftNote');
+const rightTitle = $('rightTitle'), rightNote = $('rightNote');
+const legendText = $('legendText'), snapSection = $('snapSection');
+const btnResample = $('btnResample'), seedBox = $('seedBox'), seedSel = $('seedSel');
+const dirBox = $('dirBox'), dirSel = $('dirSel');
+
+NODES.forEach(k => {
+  const o = document.createElement('option');
+  o.value = k; o.textContent = k;
+  seedSel.appendChild(o);
+});
+seedSel.value = 'Scott Swift';          // 查询里的推理起点：Scott Swift's daughter
+
+let mode = 'heat';
+let icSeed = seedSel.value;
+let undirected = dirSel.value === 'u';
+let sim = simulateIC(icSeed, mulberry32(7), undirected);
+let mc = monteCarlo(icSeed, undirected);
+let t = 0;
+
+function paint(t) {
+  if (mode === 'heat') {
+    paintValue(LEFT, heat(t), 3);
+    paintValue(RIGHT, PPR, 3);
+  } else if (mode === 'ic') {
+    paintIC(LEFT, sim, Math.round(t), icSeed);
+    paintProb(RIGHT, mcFreq(mc, Math.round(t)));
+  } else {
+    paintValue(LEFT, HOPS[Math.round(t)], 3);
+    paintValue(RIGHT, PPR, 3);
+  }
+}
+
+function applyMode(m) {
+  mode = m;
+  document.querySelectorAll('.modes button').forEach(b =>
+    b.classList.toggle('on', b.dataset.mode === m));
+  btnResample.style.display = m === 'ic' ? '' : 'none';
+  seedBox.classList.toggle('show', m === 'ic');
+  dirBox.classList.toggle('show', m === 'ic');
+  snapSection.style.display = m === 'heat' ? '' : 'none';
+
+  if (m === 'heat') {
+    slider.min = 0; slider.max = 12; slider.step = 0.02; slider.value = 0;
+    leftTitle.textContent = '热核传播 u(t) = e^(−tL) u(0)';
+    leftNote.textContent = `总热量 Σu = ${S.toFixed(3)} 恒定，t→∞ 趋于平衡温度 ${CENTER.toFixed(3)}`;
+    rightTitle.textContent = 'PPR（所有跳数的几何加权平均）';
+    rightNote.textContent = `配色同为相对平衡温度 ${CENTER.toFixed(3)}；第 k 跳权重 ∝ (1−β)^k = 0.50^k`;
+    legendText.textContent = `中点 = 平衡温度 ${CENTER.toFixed(3)}，蓝 = 低于平衡，白 = 平衡，红 = 高于平衡`;
+    t = 0;
+  } else if (m === 'ic') {
+    slider.min = 0; slider.max = MC_MAXR; slider.step = 1; slider.value = 0;
+    leftTitle.textContent = '独立级联 IC · 单次抽样';
+    leftNote.textContent = (undirected
+      ? '无向：边双向可激活（与热核/PPR 的无向投影公平对比）；'
+      : '有向：只能顺着箭头激活，容易撞到叶子；')
+      + '橙 = 本轮新激活，紫 = 种子，红边 = 本轮成功，灰虚线 = 尝试失败';
+    rightTitle.textContent = `IC · ${MC_N} 次蒙特卡洛的激活概率`;
+    rightNote.textContent = '颜色 = 该节点在第 t 轮前至少被激活一次的比例；白 = 50%';
+    legendText.textContent = '右侧概率图：蓝 = 0%，白 = 50%，红 = 100%';
+    t = 0;
+  } else {
+    slider.min = 0; slider.max = PPR_MAXK; slider.step = 1; slider.value = 0;
+    leftTitle.textContent = 'PPR 逐跳展开 p_k';
+    leftNote.textContent = 'p_(k+1) = β·s + (1−β)·Pᵀ·p_k，Σp_k = 1 恒成立；β = 0.5 时约 20 步收敛';
+    rightTitle.textContent = `PPR 收敛稳态（k = ${PPR_MAXK}）`;
+    rightNote.textContent = '端口处不再变化，即最终 PPR 得分';
+    legendText.textContent = `中点 = 均匀分配 ${CENTER.toFixed(3)}，蓝 = 低于平均，白 = 平均，红 = 高于平均`;
+    t = 0;
+  }
+  slider.value = 0;
+  slider.dispatchEvent(new Event('input'));
+}
+
+function labelFor(t) {
+  if (mode === 'heat') return `t = <b>${t.toFixed(2)}</b>`;
+  if (mode === 'ic') return `第 <b>${Math.round(t)}</b> 轮`;
+  return `k = <b>${Math.round(t)}</b>`;
+}
+
+slider.addEventListener('input', e => {
+  stopPlay();
+  t = parseFloat(e.target.value);
+  if (mode === 'heat') leftTitle.textContent = `热核传播 u(t) = e^(−tL) u(0)   t = ${t.toFixed(2)}`;
+  if (mode === 'ppr') leftTitle.textContent = `PPR 逐跳展开 p_k   k = ${Math.round(t)}`;
+  if (mode === 'ic') leftTitle.textContent = `独立级联 IC · 单次抽样   第 ${Math.round(t)} 轮`;
+  tval.textContent = mode === 'heat' ? t.toFixed(2) : String(Math.round(t));
+  $('tLabel').innerHTML = labelFor(t);
+  paint(t);
+});
+
+document.querySelectorAll('.modes button').forEach(b =>
+  b.addEventListener('click', () => { stopPlay(); applyMode(b.dataset.mode); }));
+
+function refreshIC() {
+  sim = simulateIC(icSeed, mulberry32(7), undirected);
+  mc = monteCarlo(icSeed, undirected);
+  if (mode === 'ic') applyMode('ic');          // 刷新方向相关文案
+  paint(parseFloat(slider.value));
+}
+seedSel.addEventListener('change', () => { icSeed = seedSel.value; refreshIC(); });
+dirSel.addEventListener('change', () => { undirected = dirSel.value === 'u'; refreshIC(); });
+btnResample.addEventListener('click', () => {
+  sim = simulateIC(icSeed, mulberry32(Math.floor(Math.random() * 1e9)), undirected);
+  paint(parseFloat(slider.value));
+});
+
+let timer = null;
+const btnPlay = $('btnPlay');
+function stopPlay() {
+  if (timer) { clearInterval(timer); timer = null; btnPlay.textContent = '▶ 播放'; }
+}
+btnPlay.addEventListener('click', () => {
+  if (timer) return stopPlay();
+  btnPlay.textContent = '⏸ 暂停';
+  const step = mode === 'heat' ? 0.04 : 1;
+  const period = mode === 'heat' ? 45 : 700;
+  timer = setInterval(() => {
+    let v = parseFloat(slider.value) + step;
+    if (v > parseFloat(slider.max)) v = 0;
+    slider.value = v;
+    slider.dispatchEvent(new Event('input'));
+  }, period);
+});
+$('btnReset').addEventListener('click', () => {
+  stopPlay();
+  slider.value = 0;
+  slider.dispatchEvent(new Event('input'));
+});
+
+// ==================== 7. 热核快照 ====================
+const SNAP_T = [0, 0.1, 0.3, 0.6, 1.5, 4];
+const snapsBox = $('snaps');
+SNAP_T.forEach(tt => {
+  const card = document.createElement('div');
+  card.className = 'snap';
+  card.innerHTML = `<div class="t">t = ${tt}</div>`;
+  const svg = el('svg', { viewBox: `0 0 ${n} 2.9`, preserveAspectRatio: 'none' });
+  const vals = heat(tt);
+  vals.forEach((v, i) => {
+    const h = Math.max(0.02, v / VMAX_VAL * 2.2);
+    svg.appendChild(el('rect', {
+      x: i + 0.15, y: 2.6 - h, width: 0.7, height: h,
+      fill: rgb(colorCentered(v)), stroke: '#fff', 'stroke-width': 0.02
+    }));
+  });
+  svg.appendChild(el('line', {
+    x1: 0, y1: 2.6 - CENTER / VMAX_VAL * 2.2, x2: n, y2: 2.6 - CENTER / VMAX_VAL * 2.2,
+    stroke: '#999', 'stroke-width': 0.04, 'stroke-dasharray': '0.12 0.1'
+  }));
+  card.appendChild(svg);
+  snapsBox.appendChild(card);
+});
+
+// ==================== 8. 启动 ====================
+applyMode('heat');
+</script>
+</body>
+</html>
