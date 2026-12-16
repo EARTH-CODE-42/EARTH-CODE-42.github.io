@@ -59,6 +59,25 @@
     background: linear-gradient(90deg, var(--blue), var(--white) 50%, var(--red));
     border: 1px solid var(--line); }
 
+  /* 背景：查询 / 抽取结果 / 相关性映射 */
+  .ctx { border: 1px solid var(--line); border-radius: 10px; background: var(--bg); padding: 12px 14px 10px; margin: 0 0 16px; }
+  .ctx h2 { font-size: 14px; font-weight: 600; margin: 0 0 8px; }
+  .ctx .row { display: grid; grid-template-columns: 1fr 470px; gap: 18px; align-items: start; }
+  @media (max-width: 900px) { .ctx .row { grid-template-columns: 1fr; } }
+  .ctx .q { margin: 0 0 8px; }
+  .ctx .q code { display: inline-block; background: #fff; border: 1px solid #d9dde3; border-radius: 6px; padding: 3px 8px; font-size: 13px; color: #333; }
+  .ctx .tag { display: inline-block; background: #fff; border: 1px solid #d9dde3; border-radius: 999px; padding: 1px 9px; margin: 2px 5px 2px 0; font-size: 12.5px; color: #444; }
+  .ctx .tag.rel { border-color: #e3c9c9; background: #fffafa; color: #8c2d2d; }
+  .ctx .dim { font-size: 12.5px; color: var(--muted); margin: 7px 0 0; line-height: 1.5; }
+  .ctx .dim code, .explain .dim code { font-family: ui-monospace, Consolas, monospace; background: #fff; border: 1px solid #e2e2e2; border-radius: 3px; padding: 0 4px; }
+  .ctx svg { width: 100%; height: auto; display: block; }
+  .ctx .mini { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--muted); margin-top: 4px; }
+  .ctx .mini .bar2 { flex: 0 0 130px; height: 9px; border-radius: 5px;
+    background: linear-gradient(90deg, var(--blue), var(--white) 50%, var(--red)); border: 1px solid var(--line); }
+  .ctx table { border-collapse: collapse; width: 100%; font-size: 12.5px; margin-top: 10px; background: #fff; }
+  .ctx th, .ctx td { border: 1px solid var(--line); padding: 5px 9px; text-align: left; vertical-align: top; }
+  .ctx th { background: #fbfbfc; font-weight: 600; }
+
   h3 { font-size: 14px; margin: 26px 0 10px; }
   .snaps { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; }
   @media (max-width: 760px) { .snaps { grid-template-columns: repeat(3, 1fr); } }
@@ -73,6 +92,8 @@
   .explain th { background: var(--bg); font-weight: 600; }
   .explain li { margin: 3px 0; }
   .kbd { font-family: ui-monospace, Consolas, monospace; background: var(--bg); padding: 1px 4px; border-radius: 3px; }
+  .foot { margin: 26px 0 0; padding-top: 12px; border-top: 1px dashed var(--line); font-size: 12px; color: var(--muted); }
+  .foot code { font-family: ui-monospace, Consolas, monospace; background: var(--bg); padding: 1px 4px; border-radius: 3px; }
 </style>
 </head>
 <body>
@@ -80,8 +101,30 @@
 <h1>图上的三种扩散：热核传播 / 独立级联 / PPR</h1>
 <p class="sub">
   同一张图、同一份初始值。上排按钮切换模型：<b>热核</b>是热量扩散，<b>独立级联</b>是随机点火，<b>PPR</b>是带重启的随机游走。
-  左图随滑块演化，右图是对照组（热核模式下是同一时刻 u(t) 的对比度增强版）。
+  左图随滑块演化，右图是对照组。
 </p>
+
+<section class="ctx">
+  <h2>背景：这条查询怎么落到图上</h2>
+  <div class="row">
+    <div>
+      <p class="q"><code>What's the music style of the album released in 2020 by Scott Swift's daughter?</code></p>
+      <p style="margin:6px 0 2px">
+        <span class="tag">2020</span><span class="tag">Scott Swift</span><span class="tag">Album</span><span class="tag">Music style</span>
+      </p>
+      <p style="margin:0 0 10px">
+        <span class="tag rel">has parent</span><span class="tag rel">released in</span><span class="tag rel">is genre of</span>
+      </p>
+      <p class="dim">上面是 LLM 抽出的 4 个实体、3 个关系。小图里<b>节点的颜色和数字 = 实体与这 4 个实体的最大余弦相似度</b>，<b>边的颜色和粗细 = 关系与这 3 个关系的最大余弦相似度</b>，都由 <code>main.py</code> 用 MiniLM-L6-v2 算出（pop_ 不在主表，沿用 pop）。红 = 像，蓝 = 不像。</p>
+      <p class="dim">于是 Album 落在 folklore / reputation，Music style 落在 Indie Folk / pop；has parent → daughter，released in → year，is genre of → genre。</p>
+      <p class="dim">顺便暴露一个短板：答案 folklore 只有 0.221，干扰项 2017 反而 0.587 —— 名字像并不等于语义相关。</p>
+    </div>
+    <div>
+      <svg id="svgRel" viewBox="0 0 13 9.9" preserveAspectRatio="xMidYMid meet"></svg>
+      <div class="mini"><span>不相似</span><span class="bar2"></span><span>相似</span></div>
+    </div>
+  </div>
+</section>
 
 <div class="modes">
   <button data-mode="heat" class="on">热核传播</button>
@@ -139,44 +182,37 @@
 <div class="explain">
   <h3>三种模型一句话</h3>
   <ul>
-    <li><b>热核传播</b>：热量沿边双向扩散，总量守恒，可逆，t→∞ 趋于平均值（结构被抹平）。</li>
-    <li><b>独立级联 IC</b>：已激活节点每轮有一次机会以概率 p_uv 点亮出邻居，只增不减、不可逆、随机；一个节点只要一个前驱成功即可被点亮（OR 逻辑，非线性）。</li>
-    <li><b>PPR</b>：随机游走每步以 β 概率重启回种子，对所有跳数做几何加权平均；永不抹平结构。</li>
+    <li><b>热核</b>：沿边双向扩散，总量守恒，可逆，t→∞ 趋于平均（结构被抹平）。</li>
+    <li><b>IC</b>：每轮以边权为概率点亮邻居，只增不减、随机；一个前驱成功即可点亮（OR 逻辑）。</li>
+    <li><b>PPR</b>：每步以 β 重启回种子，对所有跳数几何加权；永不抹平结构。</li>
   </ul>
 
   <h3>对照表</h3>
   <table>
     <tr><th>维度</th><th>热核传播</th><th>独立级联 IC</th><th>PPR</th></tr>
     <tr><td>状态</td><td>连续实数"温度"</td><td>0/1 激活态</td><td>概率质量</td></tr>
-    <tr><td>时间</td><td>连续 t</td><td>离散轮次（跳数）</td><td>跳数 k</td></tr>
+    <tr><td>时间</td><td>连续 t</td><td>离散轮次</td><td>跳数 k</td></tr>
     <tr><td>随机性</td><td>确定性</td><td><b>随机</b>（每次不同）</td><td>确定性</td></tr>
     <tr><td>可逆性</td><td>可逆（能降温）</td><td><b>不可逆</b>（只增不减）</td><td>质量可回流</td></tr>
-    <tr><td>守恒量</td><td>Σu 恒定</td><td><b>不守恒</b>（激活数单调增）</td><td>Σp = 1</td></tr>
+    <tr><td>守恒量</td><td>Σu 恒定</td><td><b>不守恒</b></td><td>Σp = 1</td></tr>
     <tr><td>演化</td><td>线性</td><td><b>非线性</b>（OR 逻辑）</td><td>线性</td></tr>
     <tr><td>终态</td><td>→ 平均值（抹平结构）</td><td>→ 吸收态（可能全图激活）</td><td>→ PPR 稳态（保留 hub 偏好）</td></tr>
     <tr><td>参数</td><td>t</td><td>边概率 p</td><td>阻尼 β</td></tr>
   </table>
 
-  <h3>独立级联的三个要点</h3>
+  <h3>几点补充</h3>
   <ul>
-    <li><b>两种等价视角</b>：逐轮尝试（过程视角），或对每条边独立抛硬币判定"活/死"后从种子做可达性传播（活边视角）。后者便于一次性模拟与理论分析。</li>
-    <li><b>方向要公平</b>：热核和 PPR 都把有向图投影成了无向图，所以 IC 也做了「<b>有向 / 无向</b>」开关。默认无向，和另外两种方法同一张图；切到有向才是原汁原味的 IC。</li>
-    <li><b>为什么有向会碰壁</b>：这条查询是 <span class="kbd">What's the music style of the album released in 2020 by Scott Swift's daughter?</span>，推理链是 Scott Swift →（daughter）→ Taylor Swift →（album, year=2020）→ folklore →（genre）→ Indie Folk。但有向图里 Scott Swift 只有一条出边指向 USA，所以从它出发第 1 轮就断了；改成无向才走得通这条链——这正是"有向语义 vs 无向扩散"的差别。</li>
-    <li><b>右侧热图</b>：跑 1000 次模拟，颜色 = 每个节点在第 t 轮前至少被激活一次的比例。单次抽样看"这一次怎么烧"，热图看"平均会烧成什么样"。边权普遍偏大（0.221~0.863），级联几乎必然铺满——把 p 调小才会看到渗流相变。</li>
-    <li><b>关于 KG 语义</b>：KG 的边是"关系"而非"影响通道"，边权是关系置信度，用它做 IC 只当作演示，别当作真实传播结论。</li>
-  </ul>
-
-  <h3>PPR 的"过程"</h3>
-  <ul>
-    <li>不动点迭代 <span class="kbd">p_(k+1) = β·s + (1−β)·Pᵀ·p_k</span> 的第 k 步，等于"随机游走最多走 k 跳、每步以 β 概率重启"的分布，且 Σp_k = 1 恒成立。</li>
-    <li>所以拖动 k 是"从只看种子，逐步拓展到 k 跳邻域"，偏差按 (1−β)^k 指数缩小（β=0.5 时约 20 步收敛到 1e-6）。它不是物理过程：远处节点是被逐步点亮，不会先热后冷。</li>
-    <li>PPR 界面里的 <b>β 滑块</b>会直接重算整条 p_k 序列（k 的上限跟着变成 ⌈log(1e-6)/log(1−β)⌉）：β 越大越黏在种子附近、收敛越快；β 越小越愿意往外走、也越接近均匀分布。</li>
+    <li>热核和 PPR 都把有向图投成了无向图，IC 的「有向 / 无向」开关就是为对齐这一点；切到有向后，Scott Swift 只有一条指向 USA 的出边，第 1 轮就断了。</li>
+    <li>右侧热图是 1000 次模拟的激活比例：单次抽样看"这一次怎么烧"，热图看"平均会烧成什么样"。边权偏大（0.221~0.863），级联几乎必然铺满，把 p 调小才看得到渗流相变。</li>
+    <li>边权是"关系名相似度"，不是影响强度，IC 只当演示；PPR 里 β 越大越黏种子、收敛越快，k 的上限按 ⌈log(1e-6)/log(1−β)⌉ 自动调整。</li>
   </ul>
 
   <p class="sub" style="margin-top:10px">
-    数值校验：热核用 Jacobi 特征分解求解 e^(−tL)，与 scipy.expm 偏差 1e-16；PPR 不动点迭代与 networkx.pagerank 偏差 3.9e-07；IC 用 mulberry32 伪随机数，固定种子可复现。
+    数值校验：热核用 Jacobi 求 e^(−tL)，与 scipy.expm 差 1e-16；PPR 与 networkx.pagerank 差 3.9e-07；IC 用 mulberry32，固定种子可复现。
   </p>
 </div>
+
+<p class="foot">本页由 AI 生成（豆包），图结构、边权与初始权重来自 <code>main.py</code>。</p>
 
 <script>
 // ==================== 1. 图数据（取自 notebook 最新版，含 pop_ 节点） ====================
@@ -537,6 +573,29 @@ function buildPanel(svg) {
 
 const LEFT = buildPanel(document.getElementById('svgLeft'));
 const RIGHT = buildPanel(document.getElementById('svgRight'));
+const RELP = buildPanel(document.getElementById('svgRel'));
+
+// 背景小图：节点色/数字 = 初始权重（实体相似度），边色/粗细 = 边权（关系相似度）
+function paintRelevance(panel) {
+  const vs = NODES.map(k => TEMP[k]);
+  const vLo = Math.min(...vs), vHi = Math.max(...vs);
+  const ws = EDGES.map(e => e[3]);
+  const wLo = Math.min(...ws), wHi = Math.max(...ws);
+  panel.edges.forEach((e, i) => {
+    const c = colorRange(EDGES[i][3], wLo, wHi);
+    e.line.setAttribute('stroke', rgb(c));
+    e.line.setAttribute('stroke-width', e.baseWidth * 1.9);
+  });
+  NODES.forEach(name => {
+    const v = TEMP[name];
+    const c = colorRange(v, vLo, vHi);
+    const { rect, txt, val } = panel.node[name];
+    rect.setAttribute('fill', rgb(c));
+    txt.setAttribute('fill', lum(c) < 0.6 ? '#fff' : '#222');
+    val.textContent = v.toFixed(3);
+  });
+}
+paintRelevance(RELP);
 
 function resetEdges(panel) {
   panel.edges.forEach(e => {
